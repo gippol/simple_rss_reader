@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
-using System.Net.Http;
 using System.ServiceModel.Syndication;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -16,34 +15,11 @@ namespace RssReader.Services;
 
 public partial class RssService
 {
-    private const int MaxRedirects = 5;
     private const int MaxResponseBytes = 10 * 1024 * 1024; // 10 MB
     private const long MaxXmlCharacters = 10 * 1024 * 1024;
     private const long MaxXmlCharactersFromEntities = 1024;
     private const int MaxHtmlScanLength = 200_000;
     private const int MaxHtmlCleanLength = 100_000;
-
-    private static readonly HttpClient HttpClient = CreateHttpClient();
-
-    private static HttpClient CreateHttpClient()
-    {
-        var handler = new SocketsHttpHandler
-        {
-            // リダイレクト先を検証するため自動リダイレクトを無効化
-            AllowAutoRedirect = false,
-            // 全フィード間でCookieが共有・蓄積されるのを防ぐ
-            UseCookies = false,
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-            ConnectTimeout = TimeSpan.FromSeconds(10)
-        };
-
-        var client = new HttpClient(handler);
-        // 一部のRSSサーバーで403を避けるために一般的なUser-Agentを指定
-        client.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
-        client.Timeout = TimeSpan.FromSeconds(15);
-        return client;
-    }
 
     /// <summary>
     /// 初期設定のプリセットフィード一覧 (画像付き記事が豊富なフィードを選定)
@@ -62,17 +38,32 @@ public partial class RssService
     /// <summary>
     /// 指定されたURLのRSS 2.0 / Atomフィードを取得し、FeedItemのリストとして返す
     /// </summary>
-    public async Task<List<FeedItem>> FetchFeedAsync(string feedUrl, string? customFeedName = null, CancellationToken cancellationToken = default)
+    public async Task<List<FeedItem>> FetchFeedAsync(
+        string feedUrl,
+        string? customFeedName = null,
+        bool httpsOnly = false,
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(feedUrl))
             return new List<FeedItem>();
 
-        if (!UrlValidator.TryCreateSafeHttpUri(feedUrl, out var feedUri))
+        if (!UrlValidator.TryCreateSafeHttpUri(feedUrl, out var feedUri, httpsOnly))
+        {
+            if (httpsOnly && UrlValidator.TryCreateSafeHttpUri(feedUrl, out _, httpsOnly: false))
+            {
+                throw new InvalidOperationException("「HTTPS接続のみ許可」がオンのため、http:// フィードを取得できません。設定から変更できます。");
+            }
+
             throw new ArgumentException("フィードURLは http:// または https:// で始まる有効なURLを指定してください。", nameof(feedUrl));
+        }
 
         try
         {
-            var responseBytes = await FetchBytesSafelyAsync(feedUri, cancellationToken);
+            var responseBytes = await SafeHttpFetcher.FetchBytesAsync(
+                feedUri,
+                maxResponseBytes: MaxResponseBytes,
+                httpsOnly: httpsOnly,
+                cancellationToken: cancellationToken);
 
             // SyndicationFeed (RSS 2.0 / Atom 1.0) でパースする。
             // RSS 1.0 (RDF) などの非対応形式は XmlException となり、呼び出し元で取得失敗として扱われる
@@ -96,80 +87,6 @@ public partial class RssService
             throw;
         }
     }
-
-    /// <summary>
-    /// リダイレクト先の安全性とレスポンスサイズ上限を検証しながらフィード本文を取得する
-    /// </summary>
-    private static async Task<byte[]> FetchBytesSafelyAsync(Uri initialUri, CancellationToken cancellationToken)
-    {
-        var currentUri = initialUri;
-
-        for (var redirectCount = 0; redirectCount <= MaxRedirects; redirectCount++)
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
-            using var response = await HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-
-            if (IsRedirectStatusCode(response.StatusCode))
-            {
-                if (redirectCount == MaxRedirects)
-                    throw new HttpRequestException($"リダイレクト回数が上限 ({MaxRedirects} 回) を超えました。");
-
-                var location = response.Headers.Location
-                    ?? throw new HttpRequestException("リダイレクト先の Location ヘッダーが見つかりませんでした。");
-
-                var nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
-
-                if (!UrlValidator.IsSafeHttpUri(nextUri))
-                    throw new InvalidOperationException("許可されていないスキームへのリダイレクトがブロックされました。");
-
-                if (currentUri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
-                    nextUri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException("HTTPS から HTTP へのダウングレードリダイレクトがブロックされました。");
-                }
-
-                if (!UrlValidator.IsAllowedTargetFromSource(initialUri, nextUri))
-                    throw new InvalidOperationException("ローカルまたはプライベートネットワークへのリダイレクトがブロックされました。");
-
-                currentUri = nextUri;
-                continue;
-            }
-
-            response.EnsureSuccessStatusCode();
-
-            if (response.Content.Headers.ContentLength is > MaxResponseBytes)
-                throw new InvalidDataException($"フィードのレスポンスサイズが上限 ({MaxResponseBytes / (1024 * 1024)} MB) を超えています。");
-
-            await using var responseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            using var memoryStream = new MemoryStream();
-            var buffer = new byte[16 * 1024];
-            var totalRead = 0;
-
-            while (true)
-            {
-                var bytesRead = await responseStream.ReadAsync(buffer, cancellationToken);
-                if (bytesRead == 0)
-                    break;
-
-                totalRead += bytesRead;
-                if (totalRead > MaxResponseBytes)
-                    throw new InvalidDataException($"フィードのレスポンスサイズが上限 ({MaxResponseBytes / (1024 * 1024)} MB) を超えています。");
-
-                memoryStream.Write(buffer, 0, bytesRead);
-            }
-
-            return memoryStream.ToArray();
-        }
-
-        throw new HttpRequestException($"リダイレクト回数が上限 ({MaxRedirects} 回) を超えました。");
-    }
-
-    private static bool IsRedirectStatusCode(HttpStatusCode statusCode) =>
-        statusCode is HttpStatusCode.MovedPermanently
-            or HttpStatusCode.Found
-            or HttpStatusCode.SeeOther
-            or HttpStatusCode.TemporaryRedirect
-            or HttpStatusCode.PermanentRedirect;
 
     private static List<FeedItem> ParseSyndicationFeed(SyndicationFeed feed, string feedTitle, string feedUrl, Uri feedUri)
     {
@@ -196,7 +113,7 @@ public partial class RssService
                 rawSummary = textContent.Text;
             }
 
-            // 画像URLの抽出 (安全な http / https のみ採用)
+            // 画像URLの抽出 (安全な http / https のみ採用、トラッキング・SVG除外)
             var imageUrl = ExtractImageUrl(item, rawSummary, feedUri);
 
             // HTMLタグを除去したプレーンテキスト概要
@@ -239,7 +156,7 @@ public partial class RssService
     }
 
     /// <summary>
-    /// 画像URL文字列を検証・解決し、安全な http / https URL のみ返す
+    /// 画像URL文字列を検証・解決し、トラッキング画像を除外した安全な http / https URL のみ返す
     /// </summary>
     private static string? TryResolveSafeImageUrl(string? candidate, Uri feedUri)
     {
@@ -260,7 +177,51 @@ public partial class RssService
         if (!UrlValidator.IsAllowedTargetFromSource(feedUri, resolved))
             return null;
 
+        if (IsTrackingImageUrl(resolved))
+            return null;
+
+        if (Path.GetExtension(resolved.AbsolutePath).Equals(".svg", StringComparison.OrdinalIgnoreCase))
+            return null;
+
         return resolved.AbsoluteUri;
+    }
+
+    private static readonly string[] TrackingHostSuffixes =
+    [
+        "doubleclick.net",
+        "google-analytics.com",
+        "googletagmanager.com",
+        "pixel.wp.com",
+        "scorecardresearch.com"
+    ];
+
+    /// <summary>
+    /// トラッキング用ピクセル・ビーコン画像とみられるURLかを判定する
+    /// </summary>
+    private static bool IsTrackingImageUrl(Uri uri)
+    {
+        var host = uri.DnsSafeHost;
+        foreach (var suffix in TrackingHostSuffixes)
+        {
+            if (host.Equals(suffix, StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith("." + suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        if (host.Equals("feeds.feedburner.com", StringComparison.OrdinalIgnoreCase) &&
+            uri.AbsolutePath.StartsWith("/~r/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var full = uri.AbsoluteUri;
+        return full.Contains("tracker", StringComparison.OrdinalIgnoreCase) ||
+               full.Contains("beacon", StringComparison.OrdinalIgnoreCase) ||
+               full.Contains("/pixel", StringComparison.OrdinalIgnoreCase) ||
+               full.Contains("pixel.gif", StringComparison.OrdinalIgnoreCase) ||
+               full.Contains("1x1", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -272,7 +233,7 @@ public partial class RssService
     /// </summary>
     private static string? ExtractImageUrl(SyndicationItem item, string rawHtml, Uri feedUri)
     {
-        // 1. Enclosure リンクから検索 (音声・動画などの添付ファイルは除外)
+        // 1. Enclosure リンクから検索 (音声・動画・SVGなどの添付ファイルは除外)
         foreach (var link in item.Links)
         {
             if (link.RelationshipType == "enclosure")
@@ -351,8 +312,14 @@ public partial class RssService
         return null;
     }
 
-    [GeneratedRegex(@"<img\s+[^>]*?src=[""'](?<url>https?://[^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 200)]
-    private static partial Regex ImgSrcRegex();
+    [GeneratedRegex(@"<img\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 200)]
+    private static partial Regex ImgTagRegex();
+
+    [GeneratedRegex(@"\bsrc\s*=\s*[""'](?<url>https?://[^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 200)]
+    private static partial Regex ImgSrcAttrRegex();
+
+    [GeneratedRegex(@"\b(width|height)\s*=\s*[""']?\s*[01]\s*(px)?\s*[""']?", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 200)]
+    private static partial Regex TrackingDimensionAttrRegex();
 
     [GeneratedRegex(@"<(script|style)\b[^>]*>[\s\S]*?</(script|style)>", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 200)]
     private static partial Regex ScriptOrStyleRegex();
@@ -367,7 +334,7 @@ public partial class RssService
     private static partial Regex WhitespaceRegex();
 
     /// <summary>
-    /// HTML 内の &lt;img&gt; タグを順に調べ、トラッキング用画像 (tracker / beacon) を除いた最初の安全な画像URLを返す
+    /// HTML 内の &lt;img&gt; タグを順に調べ、1x1ピクセルやトラッキング用画像を除いた最初の安全な画像URLを返す
     /// </summary>
     private static string? FindImageInHtml(string? html, Uri feedUri)
     {
@@ -378,15 +345,19 @@ public partial class RssService
 
         try
         {
-            foreach (Match match in ImgSrcRegex().Matches(scanTarget))
+            foreach (Match tagMatch in ImgTagRegex().Matches(scanTarget))
             {
-                var candidate = match.Groups["url"].Value;
-                if (candidate.Contains("tracker", StringComparison.OrdinalIgnoreCase) ||
-                    candidate.Contains("beacon", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
+                var tag = tagMatch.Value;
 
+                // width="1" / height="1" / 0 などのトラッキングピクセルを除外
+                if (TrackingDimensionAttrRegex().IsMatch(tag))
+                    continue;
+
+                var srcMatch = ImgSrcAttrRegex().Match(tag);
+                if (!srcMatch.Success)
+                    continue;
+
+                var candidate = WebUtility.HtmlDecode(srcMatch.Groups["url"].Value);
                 var safeUrl = TryResolveSafeImageUrl(candidate, feedUri);
                 if (safeUrl != null)
                 {
@@ -402,21 +373,26 @@ public partial class RssService
         return null;
     }
 
+    // BitmapImage で安全に描画できるラスター画像拡張子 (.svg は非対応かつXMLベースのため除外)
     private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".svg"
+        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif"
     };
 
     /// <summary>
     /// 添付ファイルが画像かどうかを判定する。
-    /// MIMEタイプがあれば image/* かで判定し、なければ拡張子で判定する
+    /// MIMEタイプがあれば image/* (image/svg+xml を除く) かで判定し、なければ拡張子で判定する
     /// (拡張子のないURLは CDN の画像であることが多いため画像とみなす)
     /// </summary>
     private static bool IsImageResource(string? mediaType, string url)
     {
         if (!string.IsNullOrWhiteSpace(mediaType))
         {
-            return mediaType.Trim().StartsWith("image/", StringComparison.OrdinalIgnoreCase);
+            var trimmed = mediaType.Trim();
+            if (trimmed.Equals("image/svg+xml", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            return trimmed.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
         }
 
         if (!UrlValidator.TryCreateSafeHttpUri(url, out var uri))

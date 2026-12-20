@@ -41,6 +41,12 @@ public partial class MainPageViewModel : ObservableObject
     public partial bool LimitByDateEnabled { get; set; }
 
     [ObservableProperty]
+    public partial bool HttpsOnly { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool LoadImagesEnabled { get; set; } = true;
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ItemThresholdValue))]
     public partial int ItemThreshold { get; set; }
 
@@ -147,6 +153,8 @@ public partial class MainPageViewModel : ObservableObject
         LimitByDateEnabled = settings.LimitByDateEnabled;
         ItemThreshold = settings.ItemThreshold;
         RecentDays = settings.RecentDays;
+        HttpsOnly = settings.HttpsOnly;
+        LoadImagesEnabled = settings.LoadImagesEnabled;
         _settingsLoaded = true;
     }
 
@@ -159,7 +167,9 @@ public partial class MainPageViewModel : ObservableObject
         {
             LimitByDateEnabled = LimitByDateEnabled,
             ItemThreshold = ItemThreshold,
-            RecentDays = RecentDays
+            RecentDays = RecentDays,
+            HttpsOnly = HttpsOnly,
+            LoadImagesEnabled = LoadImagesEnabled
         });
         ApplyFilterAndSort();
     }
@@ -169,6 +179,10 @@ public partial class MainPageViewModel : ObservableObject
     partial void OnItemThresholdChanged(int value) => OnDisplaySettingsChanged();
 
     partial void OnRecentDaysChanged(int value) => OnDisplaySettingsChanged();
+
+    partial void OnHttpsOnlyChanged(bool value) => OnDisplaySettingsChanged();
+
+    partial void OnLoadImagesEnabledChanged(bool value) => OnDisplaySettingsChanged();
 
     private void InitializeFeeds()
     {
@@ -244,7 +258,7 @@ public partial class MainPageViewModel : ObservableObject
                 {
                     await semaphore.WaitAsync(token);
                     acquired = true;
-                    var items = await _rssService.FetchFeedAsync(feed.Url, feed.Name, token);
+                    var items = await _rssService.FetchFeedAsync(feed.Url, feed.Name, HttpsOnly, token);
                     return (Feed: feed, Items: items, Error: (Exception?)null);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -405,6 +419,7 @@ public partial class MainPageViewModel : ObservableObject
         DisplayedItems.Clear();
         foreach (var item in filtered)
         {
+            item.ApplyDisplayOptions(LoadImagesEnabled, HttpsOnly);
             DisplayedItems.Add(item);
         }
 
@@ -417,10 +432,12 @@ public partial class MainPageViewModel : ObservableObject
         if (item == null)
             return;
 
-        if (!UrlValidator.IsSafeHttpUri(item))
+        if (!UrlValidator.IsSafeHttpUri(item, HttpsOnly))
         {
             HasError = true;
-            ErrorMessage = "安全な http:// または https:// リンクではないため、記事を開けませんでした。";
+            ErrorMessage = HttpsOnly && UrlValidator.IsSafeHttpUri(item, httpsOnly: false)
+                ? "「HTTPS接続のみ許可」がオンのため、http:// の記事リンクをブロックしました。開く場合は設定から変更してください。"
+                : "安全な http:// または https:// リンクではないため、記事を開けませんでした。";
             return;
         }
 
@@ -433,10 +450,12 @@ public partial class MainPageViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(NewFeedUrl))
             return;
 
-        if (!UrlValidator.TryCreateSafeHttpUri(NewFeedUrl, out var parsedUri))
+        if (!UrlValidator.TryCreateSafeHttpUri(NewFeedUrl, out var parsedUri, HttpsOnly))
         {
             HasError = true;
-            ErrorMessage = "フィードURLは http:// または https:// で始まる有効なURLを入力してください。";
+            ErrorMessage = HttpsOnly && UrlValidator.TryCreateSafeHttpUri(NewFeedUrl, out _, httpsOnly: false)
+                ? "「HTTPS接続のみ許可」がオンのため、http:// のフィードは登録できません。登録する場合は設定から変更してください。"
+                : "フィードURLは http:// または https:// で始まる有効なURLを入力してください。";
             return;
         }
 

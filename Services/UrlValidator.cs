@@ -11,32 +11,32 @@ namespace RssReader.Services;
 public static class UrlValidator
 {
     /// <summary>
-    /// 絶対URIであり、スキームが http または https かつホスト名が存在するかを判定する
+    /// 絶対URIであり、許可されたスキーム (http/https または httpsのみ) かつホスト名が存在するかを判定する
     /// </summary>
-    public static bool IsSafeHttpUri([NotNullWhen(true)] Uri? uri)
+    public static bool IsSafeHttpUri([NotNullWhen(true)] Uri? uri, bool httpsOnly = false)
     {
         if (uri is not { IsAbsoluteUri: true })
             return false;
 
-        if (!uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-            !uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-        {
+        var isHttps = uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+        var isHttp = !httpsOnly && uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+
+        if (!isHttps && !isHttp)
             return false;
-        }
 
         return !string.IsNullOrWhiteSpace(uri.Host);
     }
 
     /// <summary>
-    /// 文字列を安全な http / https の絶対URIとしてパースする
+    /// 文字列を安全な http / https (または https のみ) の絶対URIとしてパースする
     /// </summary>
-    public static bool TryCreateSafeHttpUri(string? url, [NotNullWhen(true)] out Uri? uri)
+    public static bool TryCreateSafeHttpUri(string? url, [NotNullWhen(true)] out Uri? uri, bool httpsOnly = false)
     {
         uri = null;
         if (string.IsNullOrWhiteSpace(url))
             return false;
 
-        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var parsed) || !IsSafeHttpUri(parsed))
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var parsed) || !IsSafeHttpUri(parsed, httpsOnly))
             return false;
 
         uri = parsed;
@@ -99,13 +99,16 @@ public static class UrlValidator
             // 192.168.0.0/16
             if (bytes[0] == 192 && bytes[1] == 168)
                 return true;
+            // 224.0.0.0/4 (Multicast) and 240.0.0.0/4 (Reserved / Broadcast)
+            if (bytes[0] >= 224)
+                return true;
 
             return false;
         }
 
         if (ip.AddressFamily == AddressFamily.InterNetworkV6)
         {
-            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6UniqueLocal)
+            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6UniqueLocal || ip.IsIPv6Multicast)
                 return true;
         }
 
@@ -116,9 +119,9 @@ public static class UrlValidator
     /// 外部ソースから取得したリソースURL (画像・リダイレクト先等) へのアクセスを許可できるか判定する。
     /// 元ソースがパブリックな場合、プライベートIPやループバックへの遷移を拒否する。
     /// </summary>
-    public static bool IsAllowedTargetFromSource(Uri sourceUri, Uri targetUri)
+    public static bool IsAllowedTargetFromSource(Uri sourceUri, Uri targetUri, bool httpsOnly = false)
     {
-        if (!IsSafeHttpUri(targetUri))
+        if (!IsSafeHttpUri(targetUri, httpsOnly))
             return false;
 
         if (!IsPrivateOrLoopbackHost(sourceUri) && IsPrivateOrLoopbackHost(targetUri))

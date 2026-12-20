@@ -215,6 +215,28 @@
                                 FontSize="12"
                                 TextWrapping="Wrap"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,4" />
+                            <TextBlock Text="プライバシー・セキュリティ" Style="{StaticResource SubtitleTextBlockStyle}" />
+                            <ToggleSwitch
+                                Header="HTTPS接続のみ許可する"
+                                IsOn="{x:Bind ViewModel.HttpsOnly, Mode=TwoWay}"
+                                OnContent="オン"
+                                OffContent="オフ" />
+                            <TextBlock
+                                Text="平文の http:// によるフィード取得・画像読み込み・記事リンク起動をブロックします。"
+                                FontSize="12"
+                                TextWrapping="Wrap"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <ToggleSwitch
+                                Header="アイキャッチ画像を自動的に読み込む"
+                                IsOn="{x:Bind ViewModel.LoadImagesEnabled, Mode=TwoWay}"
+                                OnContent="オン"
+                                OffContent="オフ" />
+                            <TextBlock
+                                Text="オフにすると外部画像サーバーへの自動通信を止め、閲覧トラッキングを防止します。"
+                                FontSize="12"
+                                TextWrapping="Wrap"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
                     </Flyout>
                 </Button.Flyout>
@@ -312,9 +334,9 @@
                                     <Border
                                         Grid.Row="0"
                                         CornerRadius="9,9,0,0"
-                                        Visibility="{x:Bind HasImage, Mode=OneTime, Converter={StaticResource BoolToVis}}">
+                                        Visibility="{x:Bind HasDisplayImage, Mode=OneWay, Converter={StaticResource BoolToVis}}">
                                         <Image
-                                            Source="{x:Bind ImageUrl, Mode=OneTime, Converter={StaticResource NullSafeImageConverter}}"
+                                            Source="{x:Bind EffectiveImageRequest, Mode=OneWay, Converter={StaticResource NullSafeImageConverter}}"
                                             Stretch="UniformToFill"
                                             HorizontalAlignment="Center"
                                             VerticalAlignment="Center" />
@@ -325,7 +347,7 @@
                                         Grid.Row="0"
                                         CornerRadius="9,9,0,0"
                                         Background="{ThemeResource AccentFillColorTertiaryBrush}"
-                                        Visibility="{x:Bind HasImage, Mode=OneTime, Converter={StaticResource InverseBoolToVis}}">
+                                        Visibility="{x:Bind HasDisplayImage, Mode=OneWay, Converter={StaticResource InverseBoolToVis}}">
                                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8">
                                             <FontIcon Glyph="&#xE8A1;" FontSize="36" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                             <TextBlock

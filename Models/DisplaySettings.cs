@@ -24,4 +24,14 @@ public class DisplaySettings
     /// 絞り込み時に表示する期間 (直近の日数)
     /// </summary>
     public int RecentDays { get; set; } = 7;
+
+    /// <summary>
+    /// HTTPS接続のみを許可し、平文の http:// による取得・画像読み込み・リンク起動をブロックするか
+    /// </summary>
+    public bool HttpsOnly { get; set; } = true;
+
+    /// <summary>
+    /// 記事カードのアイキャッチ画像を自動的に読み込むか (オフで外部画像サーバーへの自動通信を防止)
+    /// </summary>
+    public bool LoadImagesEnabled { get; set; } = true;
 }

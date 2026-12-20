@@ -1,37 +1,36 @@
 using System;
 using Microsoft.UI.Xaml.Data;
-using Microsoft.UI.Xaml.Media.Imaging;
+using RssReader.Models;
 using RssReader.Services;
 
 namespace RssReader.Converters;
 
 /// <summary>
-/// URL文字列を安全にBitmapImageへ変換するコンバーター。
-/// nullや空文字、http/https以外の不正なURLの場合はnullを返し、危険なスキーム起動や例外を防ぎます。
+/// 画像読み込みリクエストを安全に BitmapImage へ変換するコンバーター。
+/// SafeImageLoader を経由して DNSリバインディング対策・サイズ上限・Content-Type検証・
+/// HTTPS強制を適用したうえで画像を読み込みます。
 /// </summary>
 public class NullSafeImageConverter : IValueConverter
 {
-    /// <summary>
-    /// 異常に大きな画像によるメモリ消費を抑えるための最大デコード幅
-    /// </summary>
-    private const int MaxDecodePixelWidth = 640;
-
     public object? Convert(object? value, Type targetType, object? parameter, string language)
     {
-        if (value is string url && UrlValidator.TryCreateSafeHttpUri(url, out var uri))
+        try
         {
-            try
+            if (value is ImageLoadRequest request)
             {
-                return new BitmapImage(uri)
-                {
-                    DecodePixelWidth = MaxDecodePixelWidth
-                };
+                return SafeImageLoader.CreateBitmapImage(request);
             }
-            catch
+
+            if (value is string url && !string.IsNullOrWhiteSpace(url))
             {
-                return null;
+                return SafeImageLoader.CreateBitmapImage(new ImageLoadRequest(url, string.Empty, HttpsOnly: false));
             }
         }
+        catch
+        {
+            return null;
+        }
+
         return null;
     }
 
