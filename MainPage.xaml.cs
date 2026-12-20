@@ -1,7 +1,6 @@
-using System.Diagnostics;
+using System;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using RssReader.Models;
 using RssReader.ViewModels;
 
 namespace RssReader;
@@ -21,19 +20,32 @@ public sealed partial class MainPage : Page
 
     private async void MainPage_Loaded(object sender, RoutedEventArgs e)
     {
-        // 起動時に自動でフィードを取得
-        if (ViewModel.DisplayedItems.Count == 0 && !ViewModel.IsLoading)
+        try
         {
-            await ViewModel.LoadFeedsAsync();
+            // 起動時に自動でフィードを取得
+            if (ViewModel.DisplayedItems.Count == 0 && !ViewModel.IsLoading)
+            {
+                await ViewModel.LoadFeedsAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Error on MainPage_Loaded: {ex.Message}");
         }
     }
 
     private async void OnCardClick(object sender, RoutedEventArgs e)
     {
-        if (sender is Button button)
+        try
         {
-            Uri item = (Uri)button.Tag;
-            await ViewModel.OpenArticleAsync(item);
+            if (sender is Button { Tag: Uri item })
+            {
+                await ViewModel.OpenArticleAsync(item);
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Error opening article: {ex.Message}");
         }
     }
 

@@ -12,6 +12,7 @@ namespace RssReader.Services;
 /// </summary>
 public class FeedStorageService
 {
+    private const long MaxFeedsFileBytes = 5 * 1024 * 1024; // 5 MB
     private readonly string _filePath;
 
     public FeedStorageService()
@@ -41,11 +42,29 @@ public class FeedStorageService
 
         try
         {
+            var fileInfo = new FileInfo(_filePath);
+            if (fileInfo.Length > MaxFeedsFileBytes)
+                throw new InvalidDataException($"フィード一覧ファイルのサイズが上限 ({MaxFeedsFileBytes / (1024 * 1024)} MB) を超えています。");
+
             var json = File.ReadAllText(_filePath);
             var feeds = JsonSerializer.Deserialize(json, FeedStorageJsonContext.Default.ListFeedChannel)
                         ?? throw new JsonException("フィード一覧が空 (null) です。");
-            feeds.RemoveAll(f => f == null);
-            return feeds;
+
+            var validFeeds = new List<FeedChannel>(feeds.Count);
+            foreach (var feed in feeds)
+            {
+                if (feed == null || !UrlValidator.TryCreateSafeHttpUri(feed.Url, out var parsedUri))
+                {
+                    System.Diagnostics.Debug.WriteLine($"Skipping invalid feed entry: {feed?.Url}");
+                    continue;
+                }
+
+                feed.Url = parsedUri.AbsoluteUri;
+                feed.Name = string.IsNullOrWhiteSpace(feed.Name) ? feed.Url : feed.Name.Trim();
+                validFeeds.Add(feed);
+            }
+
+            return validFeeds;
         }
         catch (Exception ex)
         {
@@ -84,20 +103,30 @@ public class FeedStorageService
         if (_saveDisabled)
             return;
 
+        string? tempPath = null;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_filePath)!);
+            var directory = Path.GetDirectoryName(_filePath)!;
+            Directory.CreateDirectory(directory);
 
             var json = JsonSerializer.Serialize(new List<FeedChannel>(feeds), FeedStorageJsonContext.Default.ListFeedChannel);
 
-            // 書き込み途中で落ちてもファイルが壊れないよう、一時ファイル経由で置き換える
-            var tempPath = _filePath + ".tmp";
+            // 書き込み途中で落ちてもファイルが壊れないよう、一意な一時ファイル経由で置き換える
+            tempPath = Path.Combine(directory, $"feeds.{Guid.NewGuid():N}.tmp");
             File.WriteAllText(tempPath, json);
             File.Move(tempPath, _filePath, overwrite: true);
+            tempPath = null;
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"Failed to save feeds: {ex.Message}");
+        }
+        finally
+        {
+            if (tempPath != null && File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
         }
     }
 }

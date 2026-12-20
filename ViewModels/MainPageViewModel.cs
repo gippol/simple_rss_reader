@@ -14,6 +14,8 @@ namespace RssReader.ViewModels;
 
 public partial class MainPageViewModel : ObservableObject
 {
+    private const int MaxConcurrentFetches = 6;
+
     private readonly RssService _rssService = new();
     private readonly FeedStorageService _feedStorage = new();
     private readonly SettingsService _settingsService = new();
@@ -60,10 +62,10 @@ public partial class MainPageViewModel : ObservableObject
         get => ItemThreshold;
         set
         {
-            if (double.IsNaN(value))
+            if (double.IsNaN(value) || double.IsInfinity(value))
                 OnPropertyChanged();
             else
-                ItemThreshold = Math.Max(1, (int)Math.Round(value));
+                ItemThreshold = (int)Math.Clamp(Math.Round(value), DisplaySettings.MinItemThreshold, DisplaySettings.MaxItemThreshold);
         }
     }
 
@@ -75,10 +77,10 @@ public partial class MainPageViewModel : ObservableObject
         get => RecentDays;
         set
         {
-            if (double.IsNaN(value))
+            if (double.IsNaN(value) || double.IsInfinity(value))
                 OnPropertyChanged();
             else
-                RecentDays = Math.Max(1, (int)Math.Round(value));
+                RecentDays = (int)Math.Clamp(Math.Round(value), DisplaySettings.MinRecentDays, DisplaySettings.MaxRecentDays);
         }
     }
 
@@ -233,11 +235,15 @@ public partial class MainPageViewModel : ObservableObject
                 ? FeedSources.Where(f => !f.IsAllFeeds).ToList()
                 : new List<FeedChannel> { SelectedFeedSource };
 
-            // 1つのフィードの失敗で全体が止まらないよう、フィードごとに例外を捕捉して失敗を記録する
+            // 1つのフィードの失敗で全体が止まらないよう、並列数を制限しつつフィードごとに例外を捕捉する
+            using var semaphore = new SemaphoreSlim(MaxConcurrentFetches);
             var tasks = targets.Select(async feed =>
             {
+                var acquired = false;
                 try
                 {
+                    await semaphore.WaitAsync(token);
+                    acquired = true;
                     var items = await _rssService.FetchFeedAsync(feed.Url, feed.Name, token);
                     return (Feed: feed, Items: items, Error: (Exception?)null);
                 }
@@ -249,6 +255,11 @@ public partial class MainPageViewModel : ObservableObject
                 {
                     System.Diagnostics.Debug.WriteLine($"Failed to load feed {feed.Name}: {ex.Message}");
                     return (Feed: feed, Items: new List<FeedItem>(), Error: (Exception?)ex);
+                }
+                finally
+                {
+                    if (acquired)
+                        semaphore.Release();
                 }
             });
 
@@ -330,7 +341,8 @@ public partial class MainPageViewModel : ObservableObject
         if (!LimitByDateEnabled || _showAllTemporarily)
             return items;
 
-        var cutoff = DateTimeOffset.Now.AddDays(-RecentDays);
+        var safeRecentDays = Math.Clamp(RecentDays, DisplaySettings.MinRecentDays, DisplaySettings.MaxRecentDays);
+        var cutoff = DateTimeOffset.Now.AddDays(-safeRecentDays);
         var result = new List<FeedItem>(items.Count);
         foreach (var group in items.GroupBy(i => i.SourceFeedUrl))
         {
@@ -402,10 +414,17 @@ public partial class MainPageViewModel : ObservableObject
     [RelayCommand]
     public async Task OpenArticleAsync(Uri? item)
     {
-        if (item != null)
+        if (item == null)
+            return;
+
+        if (!UrlValidator.IsSafeHttpUri(item))
         {
-            await Launcher.LaunchUriAsync(item);
+            HasError = true;
+            ErrorMessage = "安全な http:// または https:// リンクではないため、記事を開けませんでした。";
+            return;
         }
+
+        await Launcher.LaunchUriAsync(item);
     }
 
     [RelayCommand]
@@ -414,7 +433,14 @@ public partial class MainPageViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(NewFeedUrl))
             return;
 
-        var url = NewFeedUrl.Trim();
+        if (!UrlValidator.TryCreateSafeHttpUri(NewFeedUrl, out var parsedUri))
+        {
+            HasError = true;
+            ErrorMessage = "フィードURLは http:// または https:// で始まる有効なURLを入力してください。";
+            return;
+        }
+
+        var url = parsedUri.AbsoluteUri;
         var name = string.IsNullOrWhiteSpace(NewFeedName) ? url : NewFeedName.Trim();
 
         // 既存チェック

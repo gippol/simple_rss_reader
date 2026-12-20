@@ -11,6 +11,7 @@ namespace RssReader.Services;
 /// </summary>
 public class SettingsService
 {
+    private const long MaxSettingsFileBytes = 1 * 1024 * 1024; // 1 MB
     private readonly string _filePath;
 
     public SettingsService()
@@ -32,13 +33,17 @@ public class SettingsService
 
         try
         {
+            var fileInfo = new FileInfo(_filePath);
+            if (fileInfo.Length > MaxSettingsFileBytes)
+                throw new InvalidDataException($"設定ファイルのサイズが上限 ({MaxSettingsFileBytes / (1024 * 1024)} MB) を超えています。");
+
             var json = File.ReadAllText(_filePath);
             var settings = JsonSerializer.Deserialize(json, SettingsJsonContext.Default.DisplaySettings)
                            ?? new DisplaySettings();
 
-            // 手で編集されたなどで範囲外の値になっていたら補正する
-            settings.ItemThreshold = Math.Max(1, settings.ItemThreshold);
-            settings.RecentDays = Math.Max(1, settings.RecentDays);
+            // 手で編集されたなどで範囲外の値になっていたら安全範囲に補正する
+            settings.ItemThreshold = Math.Clamp(settings.ItemThreshold, DisplaySettings.MinItemThreshold, DisplaySettings.MaxItemThreshold);
+            settings.RecentDays = Math.Clamp(settings.RecentDays, DisplaySettings.MinRecentDays, DisplaySettings.MaxRecentDays);
             return settings;
         }
         catch (Exception ex)
@@ -53,20 +58,30 @@ public class SettingsService
     /// </summary>
     public void Save(DisplaySettings settings)
     {
+        string? tempPath = null;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_filePath)!);
+            var directory = Path.GetDirectoryName(_filePath)!;
+            Directory.CreateDirectory(directory);
 
             var json = JsonSerializer.Serialize(settings, SettingsJsonContext.Default.DisplaySettings);
 
-            // 書き込み途中で落ちてもファイルが壊れないよう、一時ファイル経由で置き換える
-            var tempPath = _filePath + ".tmp";
+            // 書き込み途中で落ちてもファイルが壊れないよう、一意な一時ファイル経由で置き換える
+            tempPath = Path.Combine(directory, $"settings.{Guid.NewGuid():N}.tmp");
             File.WriteAllText(tempPath, json);
             File.Move(tempPath, _filePath, overwrite: true);
+            tempPath = null;
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"Failed to save settings: {ex.Message}");
+        }
+        finally
+        {
+            if (tempPath != null && File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
         }
     }
 }

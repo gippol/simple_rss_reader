@@ -10,6 +10,10 @@ public class FeedItem
     public required string Title { get; init; }
     public Uri? Link { get; init; }
     /// <summary>
+    /// ツールチップ表示用のリンクURL文字列
+    /// </summary>
+    public string? LinkDisplay => Link?.AbsoluteUri;
+    /// <summary>
     /// 公開日時。フィードに日付がない記事は null
     /// </summary>
     public DateTimeOffset? PublishDate { get; init; }

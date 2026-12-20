@@ -5,6 +5,11 @@ namespace RssReader.Models;
 /// </summary>
 public class DisplaySettings
 {
+    public const int MinItemThreshold = 1;
+    public const int MaxItemThreshold = 10000;
+    public const int MinRecentDays = 1;
+    public const int MaxRecentDays = 3650;
+
     /// <summary>
     /// 記事が多いフィードを日付で絞り込むか
     /// </summary>

@@ -197,6 +197,7 @@
                                 Value="{x:Bind ViewModel.ItemThresholdValue, Mode=TwoWay}"
                                 IsEnabled="{x:Bind ViewModel.LimitByDateEnabled, Mode=OneWay}"
                                 Minimum="1"
+                                Maximum="10000"
                                 SmallChange="10"
                                 LargeChange="50"
                                 SpinButtonPlacementMode="Inline" />
@@ -205,6 +206,7 @@
                                 Value="{x:Bind ViewModel.RecentDaysValue, Mode=TwoWay}"
                                 IsEnabled="{x:Bind ViewModel.LimitByDateEnabled, Mode=OneWay}"
                                 Minimum="1"
+                                Maximum="3650"
                                 SmallChange="1"
                                 LargeChange="7"
                                 SpinButtonPlacementMode="Inline" />
@@ -296,6 +298,7 @@
                             <Button
                                 Style="{StaticResource CardButtonStyle}"
                                 Tag="{x:Bind Link}"
+                                ToolTipService.ToolTip="{x:Bind LinkDisplay, Mode=OneTime}"
                                 Click="OnCardClick">
                                 <Grid>
                                     <Grid.RowDefinitions>
